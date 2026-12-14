@@ -1,38 +1,41 @@
-# Use the correct Neko base image from GitHub Container Registry
-ARG BASE_IMAGE=ghcr.io/m1k1o/neko:base
+ARG BASE_IMAGE=ghcr.io/m1k1o/neko/base:latest
 FROM $BASE_IMAGE
 
 LABEL m1k1o.neko_rooms.api_version=2
 
-# Install Flatpak and necessary dependencies
 USER root
-RUN apt-get update && apt-get install -y \
+
+# Install Flatpak, D-Bus, and audio/OpenGL libraries needed by Plex
+RUN apt-get update && apt-get install -y --no-install-recommends \
     flatpak \
-    xdg-desktop-portal \
-    xdg-desktop-portal-gtk \
-    --no-install-recommends && \
-    rm -rf /var/lib/apt/lists/*
+    dbus \
+    dbus-x11 \
+    libgl1 \
+    libegl1 \
+    libpulse0 \
+    ca-certificates \
+    && rm -rf /var/lib/apt/lists/*
 
-RUN apt-get install -y dbus
+# Add Flathub system-wide and pre-download Plex Desktop without bwrap triggers
+RUN flatpak remote-add --system --if-not-exists flathub https://flathub.org && \
+    flatpak install --system --noninteractive --no-deploy flathub tv.plex.PlexDesktop
 
-RUN mkdir -p /var/run/dbus
+# Create runtime directories for neko user (UID 1000) and dbus
+RUN mkdir -p /var/run/dbus /run/user/1000 /etc/neko/supervisord && \
+    chown -R neko:neko /run/user/1000
 
-RUN dbus-daemon --config-file=/usr/share/dbus-1/system.conf --print-address
+# Write supervisord configuration directly inside the image
+RUN cat <<EOF > /etc/neko/supervisord/plex.conf
+[program:dbus]
+command=/usr/bin/dbus-daemon --system --nofork --nopidfile
+user=root
+autorestart=true
+priority=100
 
-# Add Flathub repository
-RUN flatpak remote-add --if-not-exists flathub https://flathub.org/repo/flathub.flatpakrepo
-
-# Install Plex Desktop from Flathub
-RUN flatpak install -y flathub tv.plex.PlexHTPC
-
-# Expose necessary ports (if applicable)
-EXPOSE 32400
-
-# Set environment variables for Flatpak
-ENV XDG_RUNTIME_DIR=/run/user/1000
-
-# copy configuation files
-COPY supervisord.conf /etc/neko/supervisord/plex.conf
-
-# Run Plex Desktop from Flatpak
-RUN flatpak run tv.plex.PlexHTPC
+[program:plex]
+command=/bin/bash -c "flatpak install --system --noninteractive --or-update flathub tv.plex.PlexDesktop && exec flatpak run --system tv.plex.PlexDesktop"
+user=neko
+environment=DISPLAY=":99.0",HOME="/home/neko",XDG_RUNTIME_DIR="/run/user/1000",PULSE_SERVER="unix:/tmp/pulseaudio.socket"
+autorestart=true
+priority=800
+EOF
